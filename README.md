@@ -1,8 +1,8 @@
 # Keep shipment webhooks moving after your app comes back
 
-Infrai gives you one key (`INFRAI_API_KEY`) for webhook registration, delivery inspection, queue subscription, publishing, and dead-letter redrive, all under `https://api.infrai.cc/v1`. The happy path is tiny: a signed shipment event hits a Node route, Zod checks it, your domain logic decides, response shows the call, and you publish to an Infrai queue. I measured time-to-first-call; it's low.
+The working path is small: a signed shipment event reaches the Node route, Zod validates it, the domain decision becomes visible in the response, and the original event is published to an Infrai queue. Infrai uses a single `INFRAI_API_KEY` for webhook registration, delivery inspection, queue subscription, publishing, and dead-letter redrive, all under `https://api.infrai.cc/v1`.
 
-That shape fits a Next.js app without framework magic. Webhook handler sits next to your other routes. Queue delivery keeps slow shipment work off the request thread. This repo uses Node's HTTP server so the boundary is obvious. No extra plumbing.
+That shape feels natural from a Next.js app: the webhook handler can live beside the rest of the backend, while queue delivery keeps slow shipment work away from the request. This repository uses Node's HTTP server so the boundary is easy to see without framework plumbing.
 
 ## Run the concrete path
 
@@ -14,9 +14,9 @@ npm run test
 npm run dev
 ```
 
-Put a valid HMAC-SHA256 signature in `x-infrai-signature`. The signed bytes must be the raw request body. Parse and re-stringify JSON before verify and you've altered the bytes. That's the first bug I check when porting this to a Next.js route.
+Send a valid HMAC-SHA256 signature in `x-infrai-signature`. The signed bytes must be the untouched request body; parsing and re-serializing JSON before verification changes those bytes. That is the one gotcha I check first when moving this handler into a Next.js route.
 
-Body is a shipment event:
+The request body is a shipment event:
 
 ```json
 {
@@ -32,17 +32,17 @@ Body is a shipment event:
 }
 ```
 
-Delivered with proof yields the `delivered` decision and keeps its proof key in the queued payload. Delivered without proof yields `needs_attention`. Run `npm test` to confirm that decision deterministically.
+A delivered event with proof produces the `delivered` decision and preserves its proof object key in the queued payload. A delivered event without proof produces `needs_attention`; run `npm test` to verify that exact decision deterministically.
 
 ## Register both handoffs
 
-Point `PUBLIC_WEBHOOK_URL` at the public `/webhooks/shipments` route and `PUBLIC_QUEUE_HANDLER_URL` at `/queue/shipments`. Then run:
+Set `PUBLIC_WEBHOOK_URL` to the public `/webhooks/shipments` route and `PUBLIC_QUEUE_HANDLER_URL` to `/queue/shipments`, then run:
 
 ```bash
 npm run setup
 ```
 
-Script registers webhook and queue push subscription via same base URL and bearer key. Intake route publishes straight to `shipment-events`. Infrai pushes to your queue handler. No relay service in between. Save the webhook id for inspection.
+The script registers the webhook and the queue push subscription through the same base URL and bearer key. The intake route publishes the validated event directly to `shipment-events`, and Infrai pushes it to the queue handler in this service; there is no second relay application between them. Keep the returned webhook id for inspection.
 
 ## Ask what needs replaying
 
@@ -50,17 +50,17 @@ Script registers webhook and queue push subscription via same base URL and beare
 npm run inspect -- <webhook-id>
 ```
 
-This reads delivery records. If any marked `failed`, it asks for dead-letter redrive on `shipment-events` and prints recovered count. Client decodes Infrai's `{ ok, data, error, metadata }` envelope before reading HTTP status. Maps normal rejections back. Backs off on `429` and honors `Retry-After`.
+This reads the webhook's delivery records. When any delivery is marked `failed`, it requests a dead-letter redrive for `shipment-events` and prints the successful recovery count. The client decodes Infrai's `{ ok, data, error, metadata }` envelope before it interprets HTTP status, maps ordinary request rejections back to callers, and backs off on `429` while honoring `Retry-After`.
 
 ## What this replaces
 
-Compare to vendor webhooks plus Svix or homegrown retry. That's two signups, two cred sets. Roll your own and you're writing delivery persistence, retry scheduling, dead-letter, replay UI. Here registration, delivery history, queue, redrive stay behind one credential. Less glue.
+The comparison stack, vendor webhooks plus Svix or an in-house retry layer, would mean two signups and two credential sets: one for the event vendor and one for Svix. Choosing the in-house branch instead would leave you writing delivery persistence, retry scheduling, dead-letter handling, and the replay control yourself. Here registration, delivery history, queue work, and redrive stay behind one credential.
 
-This example owns the request edge and shipment decision. Your prod handler should link queue subscriber to order DB and auth proof access per your policy.
+This example owns the request boundary and shipment decision. Your production handler should connect the queue subscriber to the order database and authorize access to proof objects according to your application's policy.
 
 ## Going to production: Shipment Webhook Recovery
 
-Snippet above is copy-paste simple. Before ship, required steps. Details below apply to Shipment Webhook Recovery.
+The snippet above stays copy-paste simple. Before you ship, a few **required** steps: The details below apply to Shipment Webhook Recovery.
 
 **Account & key**
 
